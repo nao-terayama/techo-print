@@ -24,6 +24,8 @@ label.chk{display:block;margin:8px 0}
 .page.cut img{outline:1px solid #aaa}
 #status{min-height:1.4em;font-size:14px}
 .note{font-size:13px;color:#555}
+.steps{padding-left:1.4em;margin:8px 0}
+.steps li{margin:4px 0}
 </style>
 </head>
 <body>
@@ -34,7 +36,12 @@ label.chk{display:block;margin:8px 0}
 </div>
 <label class="chk"><input type="checkbox" id="cut" checked> 切り取り線を入れる</label>
 <div id="status">写真を選んでください</div>
-<button id="share" disabled>ネットプリントに送る</button>
+<button id="share" disabled>PDF を保存する</button>
+<ol class="note steps">
+<li>上のボタンを押し、出てきた一覧から <b>Save to Files</b> を押して保存する。</li>
+<li>「ファイル」アプリで <b>techo-print</b> を長押しし、<b>Share</b> を押す。</li>
+<li>一覧から <b>かんたんnetprint</b> を選び、<b>登録</b> を押す。</li>
+</ol>
 <p class="note">かんたんnetprint では、用紙を A4・カラーにして、「ちょっと小さめ」は選ばないでください。予約の期限は登録の翌日 23:59 までです。</p>
 <div id="pages"></div>
 <script>
