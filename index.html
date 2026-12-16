@@ -71,7 +71,7 @@ function loadImage(file){
     im.src=u;
   });
 }
-// 枠に合わせて必要なら90度回し、中央を切り抜いた JPEG を作る
+// 枠に合わせて必要なら90度回し、切らずに全体を枠に収めた JPEG を作る(余りは白)
 async function tile(file,g,scale,quality){
   const im=await loadImage(file);
   const c=document.createElement('canvas');
@@ -80,7 +80,7 @@ async function tile(file,g,scale,quality){
   x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height);
   const rot=(im.naturalWidth>im.naturalHeight)!==(c.width>c.height) && im.naturalWidth!==im.naturalHeight;
   const bw=rot?c.height:c.width, bh=rot?c.width:c.height;
-  const k=Math.max(bw/im.naturalWidth,bh/im.naturalHeight);
+  const k=Math.min(bw/im.naturalWidth,bh/im.naturalHeight);
   x.translate(c.width/2,c.height/2);
   if(rot) x.rotate(Math.PI/2);
   x.drawImage(im,-im.naturalWidth*k/2,-im.naturalHeight*k/2,im.naturalWidth*k,im.naturalHeight*k);
