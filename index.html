@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>手帳プリント</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="手帳プリント">
+<link rel="apple-touch-icon" href="icon.png">
+<style>
+:root{color-scheme:light}
+body{margin:0;padding:max(16px,env(safe-area-inset-top)) 16px max(40px,env(safe-area-inset-bottom));font-family:-apple-system,sans-serif;background:#f6f4ef;color:#222}
+h1{font-size:20px;margin:0 0 12px}
+button,.pick{display:block;box-sizing:border-box;width:100%;padding:14px;margin:8px 0;border:0;border-radius:12px;font-size:17px;text-align:center;background:#2f5d50;color:#fff}
+.pick{background:#fff;color:#2f5d50;border:2px solid #2f5d50}
+button:disabled{opacity:.4}
+.row{display:flex;gap:8px}
+.row button{background:#fff;color:#222;border:1px solid #bbb}
+.row button.on{background:#2f5d50;color:#fff}
+label.chk{display:block;margin:8px 0}
+.page{position:relative;background:#fff;aspect-ratio:210/297;margin:12px 0;box-shadow:0 1px 6px #0003}
+.page img{position:absolute;display:block}
+.page.cut img{outline:1px solid #aaa}
+#status{min-height:1.4em;font-size:14px}
+.note{font-size:13px;color:#555}
+</style>
+</head>
+<body>
+<h1>手帳プリント</h1>
+<label class="pick">写真を選ぶ<input id="file" type="file" accept="image/*" multiple hidden></label>
+<div class="row" id="sizes">
+<button data-s="S">S</button><button data-s="M" class="on">M</button><button data-s="L">L</button>
+</div>
+<label class="chk"><input type="checkbox" id="cut" checked> 切り取り線を入れる</label>
+<div id="status">写真を選んでください</div>
+<button id="share" disabled>ネットプリントに送る</button>
+<p class="note">かんたんnetprint では、用紙を A4・カラーにして、「ちょっと小さめ」は選ばないでください。予約の期限は登録の翌日 23:59 までです。</p>
+<div id="pages"></div>
+<script>
+'use strict';
+const A4={w:210,h:297}, MARGIN=6, GAP=3, DPI=300, LIMIT=10*1000*1000;
+const SIZES={S:{long:42.6,short:32.0},M:{long:63.9,short:47.9},L:{long:85.2,short:63.9}};
+const $=id=>document.getElementById(id);
+let files=[], size='M', job=0, pdfFile=null, urls=[];
+
+function layout(key){
+  const {long,short}=SIZES[key];
+  const fit=(w,h)=>({w,h,cols:Math.floor((A4.w-2*MARGIN+GAP)/(w+GAP)),rows:Math.floor((A4.h-2*MARGIN+GAP)/(h+GAP))});
+  const a=fit(long,short), b=fit(short,long);
+  const g=a.cols*a.rows>=b.cols*b.rows?a:b;
+  g.per=g.cols*g.rows;
+  g.x0=(A4.w-(g.cols*g.w+(g.cols-1)*GAP))/2;
+  g.y0=MARGIN;
+  return g;
+}
+const pos=(g,i)=>({x:g.x0+(i%g.cols)*(g.w+GAP), y:g.y0+Math.floor(i/g.cols)*(g.h+GAP)});
+
+function loadImage(file){
+  return new Promise((ok,ng)=>{
+    const u=URL.createObjectURL(file), im=new Image();
+    im.onload=()=>{URL.revokeObjectURL(u);ok(im)};
+    im.onerror=()=>{URL.revokeObjectURL(u);ng(new Error(file.name+' を読み込めません'))};
+    im.src=u;
+  });
+}
+// 枠に合わせて必要なら90度回し、中央を切り抜いた JPEG を作る
+async function tile(file,g,scale,quality){
+  const im=await loadImage(file);
+  const c=document.createElement('canvas');
+  c.width=Math.round(g.w/25.4*DPI*scale); c.height=Math.round(g.h/25.4*DPI*scale);
+  const x=c.getContext('2d');
+  x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height);
+  const rot=(im.naturalWidth>im.naturalHeight)!==(c.width>c.height) && im.naturalWidth!==im.naturalHeight;
+  const bw=rot?c.height:c.width, bh=rot?c.width:c.height;
+  const k=Math.max(bw/im.naturalWidth,bh/im.naturalHeight);
+  x.translate(c.width/2,c.height/2);
+  if(rot) x.rotate(Math.PI/2);
+  x.drawImage(im,-im.naturalWidth*k/2,-im.naturalHeight*k/2,im.naturalWidth*k,im.naturalHeight*k);
+  const blob=await new Promise((ok,ng)=>c.toBlob(b=>b?ok(b):ng(new Error('画像を変換できません')),'image/jpeg',quality));
+  const out={blob,pw:c.width,ph:c.height};
+  c.width=c.height=0; im.src='';
+  return out;
+}
+
+function buildPdf(tiles,g,cut){
+  const enc=new TextEncoder(), parts=[], offs=[];
+  let len=0;
+  const put=d=>{const b=typeof d==='string'?enc.encode(d):d; parts.push(b); len+=b.length||b.size;};
+  const obj=(n,dict,stream)=>{
+    offs[n]=len; put(n+' 0 obj\n'+dict+'\n');
+    if(stream!==undefined){put('stream\n');put(stream);put('\nendstream\n');}
+    put('endobj\n');
+  };
+  const PT=72/25.4, f=v=>v.toFixed(3);
+  const pages=Math.ceil(tiles.length/g.per);
+  const imgId=i=>3+i, pageId=p=>3+tiles.length+p*2;
+  put('%PDF-1.4\n'); put(new Uint8Array([37,0xE2,0xE3,0xCF,0xD3,10])); // バイナリを含む PDF だと示す行
+  obj(1,'<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /PrintScaling /None >> >>');
+  obj(2,'<< /Type /Pages /Count '+pages+' /Kids ['+Array.from({length:pages},(_,p)=>pageId(p)+' 0 R').join(' ')+'] >>');
+  tiles.forEach((t,i)=>obj(imgId(i),'<< /Type /XObject /Subtype /Image /Width '+t.pw+' /Height '+t.ph+' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length '+t.blob.size+' >>',t.blob));
+  for(let p=0;p<pages;p++){
+    const list=tiles.slice(p*g.per,(p+1)*g.per);
+    let c='', res='';
+    list.forEach((t,i)=>{
+      const n=p*g.per+i, {x,y}=pos(g,i);
+      const r=f(x*PT)+' '+f((A4.h-y-g.h)*PT);
+      c+='q '+f(g.w*PT)+' 0 0 '+f(g.h*PT)+' '+r+' cm /I'+n+' Do Q\n';
+      if(cut) c+='q 0.6 G 0.25 w '+r+' '+f(g.w*PT)+' '+f(g.h*PT)+' re S Q\n';
+      res+='/I'+n+' '+imgId(n)+' 0 R ';
+    });
+    obj(pageId(p),'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '+f(A4.w*PT)+' '+f(A4.h*PT)+'] /Resources << /XObject << '+res+'>> >> /Contents '+(pageId(p)+1)+' 0 R >>');
+    obj(pageId(p)+1,'<< /Length '+c.length+' >>',c);
+  }
+  const count=3+tiles.length+pages*2, xref=len;
+  put('xref\n0 '+count+'\n0000000000 65535 f \n');
+  for(let n=1;n<count;n++) put(String(offs[n]).padStart(10,'0')+' 00000 n \n');
+  put('trailer\n<< /Size '+count+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n');
+  return new Blob(parts,{type:'application/pdf'});
+}
+
+function preview(tiles,g){
+  urls.forEach(u=>URL.revokeObjectURL(u)); urls=[];
+  const box=$('pages'); box.textContent='';
+  let page;
+  tiles.forEach((t,i)=>{
+    if(i%g.per===0){page=document.createElement('div');page.className='page'+($('cut').checked?' cut':'');box.appendChild(page);}
+    const {x,y}=pos(g,i%g.per), im=document.createElement('img'), u=URL.createObjectURL(t.blob);
+    urls.push(u); im.src=u; im.alt='写真'+(i+1);
+    im.style.cssText=`left:${x/A4.w*100}%;top:${y/A4.h*100}%;width:${g.w/A4.w*100}%;height:${g.h/A4.h*100}%`;
+    page.appendChild(im);
+  });
+}
+
+// 共有ボタンを押した瞬間に渡せるよう、PDF は先に作っておく
+async function rebuild(){
+  const my=++job; pdfFile=null; $('share').disabled=true;
+  if(!files.length) return;
+  const g=layout(size);
+  try{
+    let tiles, pdf;
+    for(const [scale,q] of [[1,.9],[1,.75],[.75,.75],[.6,.65],[.45,.6]]){
+      tiles=[];
+      for(let i=0;i<files.length;i++){
+        $('status').textContent=`準備中… ${i+1}/${files.length}`;
+        tiles.push(await tile(files[i],g,scale,q));
+        if(my!==job) return;
+      }
+      pdf=buildPdf(tiles,g,$('cut').checked);
+      if(pdf.size<=LIMIT) break;
+    }
+    preview(tiles,g);
+    if(pdf.size>LIMIT){$('status').textContent='10MB を超えます。写真を減らしてください';return;}
+    pdfFile=new File([pdf],'techo-print.pdf',{type:'application/pdf'});
+    $('status').textContent=`${files.length}枚 / ${Math.ceil(files.length/g.per)}ページ(${(pdf.size/1e6).toFixed(1)}MB)`;
+    $('share').disabled=false;
+  }catch(e){ if(my===job) $('status').textContent=e.message; }
+}
+
+$('file').addEventListener('change',e=>{files=[...e.target.files];rebuild();});
+$('sizes').addEventListener('click',e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  size=b.dataset.s;
+  [...$('sizes').children].forEach(c=>c.classList.toggle('on',c===b));
+  rebuild();
+});
+$('cut').addEventListener('change',rebuild);
+$('share').addEventListener('click',async()=>{
+  if(!pdfFile) return;
+  if(navigator.canShare && navigator.canShare({files:[pdfFile]})){
+    try{await navigator.share({files:[pdfFile]});}
+    catch(e){if(e.name!=='AbortError') $('status').textContent='共有できませんでした: '+e.message;}
+  }else{
+    const u=URL.createObjectURL(pdfFile), a=document.createElement('a'); a.href=u; a.download=pdfFile.name; a.click();
+    setTimeout(()=>URL.revokeObjectURL(u),60000);
+    $('status').textContent='PDF を保存しました。「ファイル」から共有してください';
+  }
+});
+</script>
+</body>
+</html>
